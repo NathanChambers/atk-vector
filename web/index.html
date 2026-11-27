@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>atk-vector</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; color: #eaeaf2; background: #25272e; font: 15px "Inter", system-ui, sans-serif }
+header { position: absolute; inset: 0 0 auto; z-index: 3; display: flex; align-items: flex-start; gap: 12px; padding: 12px 20px 20px; pointer-events: none; background: linear-gradient(#101822f0, #1018229c 54%, transparent); }
+header button, dialog button { font: inherit; color: inherit; background: #202936; border: 1px solid #505970; border-radius: 5px; padding: 5px 9px; cursor: pointer; }
+.workspace { display: flex; min-width: 0; align-items: center; gap: 9px; }
+#workspace-open { pointer-events: auto; }
+.workspace-info { display: grid; gap: 3px; min-width: 0; }
+#workspace-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#revision { color: #b5bfd2; font-size: 12px; font-variant-numeric: tabular-nums; }
+#revision:empty { display: none; }
+#workspace-open { width: 36px; height: 36px; flex: none; display: grid; place-items: center; }
+.folder-icon { width: 15px; height: 10px; position: relative; border: 1px solid #aec4d9; border-radius: 2px; }
+.folder-icon::before { content: ''; position: absolute; left: 0; top: -4px; width: 6px; height: 3px; border: 1px solid #aec4d9; border-bottom: 0; border-radius: 2px 2px 0 0; }
+#status { color: #b5bfd2; font-size: 12px; }
+#workspace-picker { padding: 0; width: min(490px, calc(100% - 32px)); max-height: min(420px, 70dvh); border: 1px solid #526075; border-radius: 9px; background: #1e2632; color: #e7e9ef; }
+#workspace-picker[open] { display: flex; flex-direction: column; }
+#workspace-picker::backdrop { background: #080b1099; }
+#workspace-search { box-sizing: border-box; width: 100%; padding: 14px 16px; color: inherit; background: #242e3b; border: 0; border-bottom: 1px solid #526075; font: inherit; }
+#workspace-results { overflow: auto; padding: 4px; }
+#workspace-results:empty { display: none; }
+#workspace-results button { display: block; width: 100%; padding: 9px 12px; border: 0; text-align: left; background: transparent; overflow-wrap: anywhere; }
+#workspace-results button:is([aria-selected="true"], :hover) { background: #344556; color: #eef6ff; }
+#workspace-empty { margin: 0; padding: 12px 16px; }
+
+header { align-items: center; }
+[hidden] { display: none !important; }
+main { position: relative; height: 100dvh; overflow: hidden; display: grid; place-items: center; touch-action: none; user-select: none; cursor: grab; background-image: radial-gradient(#40414b 1px, transparent 1px); background-size: 16px 16px }
+main.dragging { cursor: grabbing }
+img { position: absolute; left: 0; top: 0; pointer-events: none; background: white; box-shadow: 0 6px 30px #14141966 }
+#fit { position: absolute; z-index: 2; right: 20px; bottom: 20px; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid #505970; border-radius: 6px; background: #202936; color: #e7e9ef; cursor: pointer }
+#fit:hover { background: #344556 }
+#layers-toggle { margin-left: auto; pointer-events: auto; display: flex; align-items: center; gap: 7px; min-height: 36px }
+#layers-toggle[aria-expanded="true"] { background: #344556 }
+#layers-panel { position: absolute; z-index: 2; top: 60px; right: 20px; width: min(254px, calc(100vw - 40px)); max-height: calc(100dvh - 130px); overflow: auto; padding: 6px; background: #202936; border: 1px solid #505970; border-radius: 8px; box-shadow: 0 8px 24px #0004 }
+#layers-panel h2 { margin: 7px 8px 10px; font-size: 14px }
+#layer-list label { display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 5px 7px; overflow-wrap: anywhere; font-size: 13px; cursor: pointer }
+#layer-list label:hover { background: #344556; border-radius: 4px }
+#layer-list input { accent-color: #a9d4c1; flex: none }
+#layer-list input:not(:checked) + span { color: #b1b8c4 }
+@media (min-width: 720px) {
+  body:has(#layers-panel:not([hidden])) main { width: calc(100% - 280px) }
+}
+</style>
+<header>
+    <div class="workspace">
+      <button id="workspace-open" type="button" aria-label="Switch workspace" aria-haspopup="dialog" aria-controls="workspace-picker" aria-keyshortcuts="Control+p Meta+p" title="Switch workspace (Ctrl+P)"><span class="folder-icon" aria-hidden="true"></span></button>
+      <div class="workspace-info">
+        <span id="workspace-path">Loading workspace…</span>
+        <span id="revision" role="status"></span>
+      </div>
+    </div>
+    <button id="layers-toggle" type="button" aria-controls="layers-panel" aria-expanded="false" hidden><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>Layers</button>
+</header>
+<aside id="layers-panel" aria-label="Layer inspector" hidden>
+  <h2>Preview layer visibility</h2>
+  <div id="layer-list"></div>
+</aside>
+  <dialog id="workspace-picker" aria-label="Switch workspace">
+    <input id="workspace-search" type="text" role="combobox" aria-label="Search workspaces" aria-controls="workspace-results" aria-expanded="true" autocomplete="off" spellcheck="false" placeholder="Search workspaces…" autofocus>
+    <div id="workspace-results" role="listbox" aria-label="Vector workspaces"></div>
+    <p id="workspace-empty" role="status" hidden>No matching workspaces.</p>
+  </dialog>
+<main><p role="status">Loading drawing…</p><img hidden alt="Vector artboard"></main>
+<button id="fit" type="button" aria-label="Fit artboard" title="Fit artboard (F)" aria-keyshortcuts="F" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><rect x="8" y="9" width="8" height="6" rx="1"/></svg></button>
+<script>
+const drawing = document.querySelector('img');
+const message = document.querySelector('main p');
+const workspaceButton = document.getElementById('workspace-open');
+const workspacePath = document.getElementById('workspace-path');
+const revisionLabel = document.getElementById('revision');
+const picker = document.getElementById('workspace-picker');
+const search = document.getElementById('workspace-search');
+const results = document.getElementById('workspace-results');
+const empty = document.getElementById('workspace-empty');
+const selectedParam = new URLSearchParams(location.search).get('session');
+let selected = selectedParam;
+let firstDiscovery = true;
+let workspaces = [];
+let matches = [];
+let activeIndex = 0;
+let previous = '';
+const layerButton = document.getElementById('layers-toggle');
+const layerPanel = document.getElementById('layers-panel');
+const layerList = document.getElementById('layer-list');
+const previewVisibility = new Map();
+let layerSignature = '';
+let refreshGeneration = 0;
+let refreshPending = false;
+let refreshTask = null;
+
+layerButton.addEventListener('click', () => {
+  layerPanel.hidden = !layerPanel.hidden;
+  layerButton.setAttribute('aria-expanded', String(!layerPanel.hidden));
+});
+
+function showLayers(layers) {
+  const signature = JSON.stringify(layers);
+  if (signature === layerSignature) return;
+  const focused = document.activeElement.dataset?.layer;
+  layerList.replaceChildren(...layers.map(layer => {
+    const row = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.dataset.layer = layer.id;
+    input.defaultChecked = layer.visible;
+    input.checked = previewVisibility.get(layer.id) ?? layer.visible;
+    const name = document.createElement('span');
+    name.textContent = layer.locked ? layer.name + ' (locked)' : layer.name;
+    row.append(input, name);
+    return row;
+  }));
+  layerSignature = signature;
+  if (focused) [...layerList.querySelectorAll('input')].find(input => input.dataset.layer === focused)?.focus();
+}
+
+layerList.addEventListener('change', event => {
+  const input = event.target;
+  if (input.checked === input.defaultChecked) {
+    previewVisibility.delete(input.dataset.layer);
+  } else {
+    previewVisibility.set(input.dataset.layer, input.checked);
+  }
+  requestRefresh();
+});
+
+function previewSvg(svg, layers) {
+  if (previewVisibility.size === 0) return svg;
+
+  const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+  for (const layer of layers) {
+    if (!previewVisibility.has(layer.id)) continue;
+
+    const group = parsed.querySelector(`[data-layer-index="${layer.index}"]`);
+    if (previewVisibility.get(layer.id)) group.removeAttribute('display');
+    else group.setAttribute('display', 'none');
+  }
+  return new XMLSerializer().serializeToString(parsed);
+}
+
+const viewport = document.querySelector('main');
+const fitButton = document.getElementById('fit');
+const pointers = new Map();
+let x = 0, y = 0, scale = 1;
+let fitted = true;
+
+function paintView() {
+  drawing.style.transform = `translate(${x}px, ${y}px)`;
+  drawing.style.width = `${drawing.naturalWidth * scale}px`;
+  drawing.style.height = `${drawing.naturalHeight * scale}px`;
+  const spacing = 16 * 2 ** (Math.log2(scale) - Math.floor(Math.log2(scale)));
+  viewport.style.backgroundSize = `${spacing}px ${spacing}px`;
+  viewport.style.backgroundPosition = `${x % spacing}px ${y % spacing}px`;
+}
+
+function fitScale() {
+  const w = viewport.clientWidth, h = viewport.clientHeight;
+  return Math.min(Math.max(1, w - 48) / drawing.naturalWidth, Math.max(1, h - 120) / drawing.naturalHeight);
+}
+function fitView() {
+  if (!drawing.naturalWidth) return;
+  scale = fitScale();
+  x = (viewport.clientWidth - drawing.naturalWidth * scale) / 2;
+  y = (viewport.clientHeight - drawing.naturalHeight * scale) / 2;
+  fitted = true;
+  paintView();
+}
+
+function zoomAt(factor, anchorX, anchorY) {
+  const fit = fitScale();
+  const next = Math.max(fit / 64, Math.min(Math.max(64, fit * 8), scale * factor));
+  x = anchorX - (anchorX - x) * next / scale;
+  y = anchorY - (anchorY - y) * next / scale;
+  scale = next;
+}
+
+fitButton.addEventListener('click', fitView);
+document.addEventListener('keydown', event => {
+  if (!picker.open && !fitButton.hidden && event.key.toLowerCase() === 'f' && !event.ctrlKey && !event.metaKey && !event.altKey) fitView();
+});
+new ResizeObserver(() => { if (fitted) fitView(); }).observe(viewport);
+viewport.addEventListener('wheel', event => {
+  event.preventDefault();
+  if (drawing.hidden) return;
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+  zoomAt(Math.exp(-event.deltaY * unit * 0.0015), event.clientX, event.clientY);
+  fitted = false;
+  paintView();
+}, { passive: false });
+viewport.addEventListener('pointerdown', event => {
+  if (drawing.hidden || event.button > 1 || pointers.size >= 2) return;
+  event.preventDefault();
+  viewport.setPointerCapture(event.pointerId);
+  pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+  viewport.classList.add('dragging');
+});
+viewport.addEventListener('pointermove', event => {
+  const last = pointers.get(event.pointerId);
+  if (!last) return;
+  const next = {x: event.clientX, y: event.clientY};
+  const other = [...pointers.values()].find(point => point !== last);
+  if (other) {
+    const before = Math.hypot(last.x - other.x, last.y - other.y);
+    const after = Math.hypot(next.x - other.x, next.y - other.y);
+    if (before > 0 && after > 0) zoomAt(after / before, (last.x + other.x) / 2, (last.y + other.y) / 2);
+  }
+  const count = pointers.size;
+  x += (next.x - last.x) / count;
+  y += (next.y - last.y) / count;
+  pointers.set(event.pointerId, next);
+  fitted = false;
+  paintView();
+});
+viewport.addEventListener('lostpointercapture', event => {
+  pointers.delete(event.pointerId);
+  viewport.classList.toggle('dragging', pointers.size > 0);
+});
+
+function drawWorkspaces() {
+  const query = search.value.trim().toLowerCase();
+  matches = workspaces.filter(id => id.toLowerCase().includes(query));
+  activeIndex = Math.max(0, Math.min(activeIndex, matches.length - 1));
+  empty.hidden = matches.length > 0;
+  const options = matches.map((id, index) => {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.id = `workspace-option-${index}`;
+    option.tabIndex = -1;
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', String(index === activeIndex));
+    if (id === selected) option.setAttribute('aria-current', 'true');
+    option.textContent = id;
+    option.addEventListener('click', () => chooseWorkspace(id));
+    return option;
+  });
+  results.replaceChildren(...options);
+  if (options.length > 0) {
+    search.setAttribute('aria-activedescendant', options[activeIndex].id);
+    options[activeIndex].scrollIntoView({ block: 'nearest' });
+  } else {
+    search.removeAttribute('aria-activedescendant');
+  }
+}
+
+function openWorkspaces() {
+  if (picker.open) return;
+  search.value = '';
+  activeIndex = workspaces.indexOf(selected);
+  picker.showModal();
+  search.focus();
+  drawWorkspaces();
+}
+
+function chooseWorkspace(id) {
+
+  const url = new URL(location.href);
+  url.searchParams.set('session', id);
+  location.assign(url);
+  picker.close();
+}
+
+workspaceButton.addEventListener('click', openWorkspaces);
+picker.addEventListener('click', event => { if (event.target === picker) picker.close(); });
+search.addEventListener('input', () => {
+  activeIndex = 0;
+  drawWorkspaces();
+});
+search.addEventListener('keydown', event => {
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    activeIndex += event.key === 'ArrowDown' ? 1 : -1;
+    drawWorkspaces();
+  } else if (event.key === 'Enter' && matches.length > 0) {
+    event.preventDefault();
+    chooseWorkspace(matches[activeIndex]);
+  }
+});
+document.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'p') return;
+  event.preventDefault();
+  openWorkspaces();
+});
+
+
+async function fetchSnapshot(url) {
+    let response;
+    try {
+        response = await fetch(url, {signal: AbortSignal.timeout(5000)});
+    } catch (error) {
+        if (error.name !== 'TypeError' && error.name !== 'TimeoutError') throw error;
+    }
+    if (response && response.status < 500) return response;
+
+    await new Promise(resolve => setTimeout(resolve, 250));
+    return fetch(url, {signal: AbortSignal.timeout(5000)});
+}
+
+async function refresh() {
+    const generation = ++refreshGeneration;
+    try {
+        const list = await fetchSnapshot('/api/sessions');
+        if (!list.ok) throw new Error('Could not list workspaces');
+        const catalog = await list.json();
+        if (generation !== refreshGeneration) return;
+        selected = selectedParam ?? (catalog.explicit_session === false ? null : catalog.initial);
+        workspacePath.textContent = selected ?? 'No workspace selected';
+        if (workspaces.join('|') !== catalog.sessions.join('|')) {
+            workspaces = catalog.sessions;
+            if (picker.open) drawWorkspaces();
+        }
+        if (firstDiscovery) {
+            firstDiscovery = false;
+            if (!selected) openWorkspaces();
+        }
+        if (!selected) {
+            message.textContent = 'Choose a saved workspace.';
+            return;
+        }
+        const response = await fetchSnapshot('/api/view?session=' + encodeURIComponent(selected));
+        if (!response.ok) throw new Error(await response.text());
+        const {svg, layers, revision} = await response.json();
+        if (generation !== refreshGeneration) return;
+        revisionLabel.textContent = `rev ${revision}`;
+        showLayers(layers);
+        layerButton.hidden = false;
+        const preview = previewSvg(svg, layers);
+        if (preview !== previous) {
+            const old = drawing.src;
+            drawing.src = URL.createObjectURL(new Blob([preview], {type: 'image/svg+xml'}));
+            await drawing.decode();
+            if (old) URL.revokeObjectURL(old);
+            if (generation !== refreshGeneration) return;
+            previous = preview;
+            if (fitted) fitView();
+            else paintView();
+        }
+        drawing.hidden = fitButton.hidden = false;
+        message.hidden = true;
+    } catch (error) {
+        if (generation !== refreshGeneration) return;
+        revisionLabel.textContent = '';
+        layerPanel.hidden = layerButton.hidden = true;
+        layerButton.setAttribute('aria-expanded', 'false');
+        drawing.hidden = fitButton.hidden = true;
+        message.hidden = false;
+        message.textContent = error.message;
+    }
+}
+
+function requestRefresh() {
+    refreshPending = true;
+    if (refreshTask === null) {
+        refreshTask = drainRefreshes();
+    }
+    return refreshTask;
+}
+
+async function drainRefreshes() {
+    try {
+        while (refreshPending) {
+            refreshPending = false;
+            await refresh();
+        }
+    } finally {
+        refreshTask = null;
+    }
+}
+
+let changes;
+let reconnectTimer;
+
+function connectChanges() {
+    const query = selectedParam === null ? '' : '?session=' + encodeURIComponent(selectedParam);
+    const stream = new EventSource('/api/events' + query);
+    changes = stream;
+    stream.addEventListener('change', requestRefresh);
+    stream.addEventListener('error', () => {
+        if (stream.readyState === EventSource.CLOSED) {
+            reconnectTimer = setTimeout(connectChanges, 2000);
+        }
+    });
+}
+
+window.addEventListener('pagehide', () => {
+    clearTimeout(reconnectTimer);
+    changes?.close();
+});
+window.addEventListener('pageshow', event => {
+    if (event.persisted) connectChanges();
+});
+
+requestRefresh();
+connectChanges();
+</script>
+</html>

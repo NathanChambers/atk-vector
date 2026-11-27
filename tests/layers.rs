@@ -1,0 +1,223 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+fn request(project: &Path, command: Value, success: bool) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atk-vector-cli"))
+        .arg("--project")
+        .arg(project)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(command.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.success(), success, "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn contours_resolve_mirrored_holes_and_preserve_open_paths() {
+    let root = std::env::temp_dir().join(format!("atk-contours-{}", std::process::id()));
+    let geometry = "M0 0h20v20h-20z M5 5v10h10v-10z M1 2L3 4";
+    request(
+        &root,
+        json!({"command":"put","shape":{"id":"plate","type":"path","d":geometry,"transform":[-1,0,0,1,50,0]}}),
+        true,
+    );
+    let result = request(&root, json!({"command":"contours","id":"plate"}), true);
+    let paths = result["contours"].as_array().unwrap();
+    assert_eq!(paths.len(), 3);
+    assert_eq!(paths.iter().filter(|p| p["hole"] == true).count(), 1);
+    let line = paths.iter().find(|p| p["closed"] == false).unwrap();
+    assert_eq!(line["points"], json!([[49.0, 2.0], [47.0, 4.0]]));
+    request(
+        &root,
+        json!({"command":"contours","id":"plate","tolerance":0}),
+        false,
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn grouped_symbol_contours_keep_part_identity_and_use_artboard_tolerance() {
+    let root = std::env::temp_dir().join(format!("atk-group-contours-{}", std::process::id()));
+    request(
+        &root,
+        json!([
+            {"command":"define_symbol","id":"disc","parts":[{"id":"rim","type":"ellipse","cx":0,"cy":0,"rx":2,"ry":2}]},
+            {"command":"put","shape":{"id":"wheel","type":"instance","symbol":"disc","transform":[10,0,0,10,40,30]}},
+            {"command":"put","shape":{"id":"axle","type":"path","d":"M0 0L1 0"}},
+            {"command":"group","id":"assembly","shapes":["wheel","axle"]}
+        ]),
+        true,
+    );
+    let query = |tolerance| {
+        request(
+            &root,
+            json!({"command":"contours","id":"assembly","tolerance":tolerance}),
+            true,
+        )
+    };
+    let coarse = query(1.0);
+    let fine = query(0.01);
+    let rim = &fine["contours"][0];
+    assert_eq!(rim["shape"], "wheel");
+    assert_eq!(rim["part"], "rim");
+    let points = rim["points"].as_array().unwrap();
+    assert!(points.len() > coarse["contours"][0]["points"].as_array().unwrap().len());
+    assert!(points.contains(&json!([60.0, 30.0])));
+    assert_eq!(fine["contours"][1]["shape"], "axle");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn grouped_shadow_tracks_its_mask_and_boolean_results_stay_independent() {
+    let root = std::env::temp_dir().join(format!("atk-shadow-{}", std::process::id()));
+    let rect = |id: &str, x: i32| json!({"command":"put","shape":{"type":"rect","id":id,"x":x,"y":0,"width":20,"height":10}});
+    request(
+        &root,
+        json!([
+            rect("wing",0), rect("mask",10),
+            {"command":"clip","id":"wing","source":"mask"},
+            {"command":"group","id":"pair","shapes":["wing","mask"]},
+            {"command":"duplicate","id":"pair","new_id":"copy"},
+            {"command":"transform","id":"copy","scale":[-1,1],"translate":[60,0]},
+            {"command":"boolean","op":"intersect","id":"cut","left":"wing","right":"mask"}
+        ]),
+        true,
+    );
+    let bounds = |id: &str| request(&root, json!({"command":"bounds","id":id}), true);
+    assert_eq!(
+        bounds("copy/wing"),
+        json!({"x":40.0,"y":0.0,"width":10.0,"height":10.0})
+    );
+    request(
+        &root,
+        json!({"command":"transform","id":"mask","translate":[30,0]}),
+        true,
+    );
+    assert!(bounds("wing").is_null());
+    assert_eq!(bounds("cut")["width"], 10.0);
+    let hits = request(&root, json!({"command":"hit_test","x":15,"y":5}), true);
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    assert_eq!(hits[0]["id"], "cut");
+    request(
+        &root,
+        json!({"command":"clip","id":"mask","source":"wing"}),
+        false,
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn instances_follow_definition_edits_through_save_and_duplicate() {
+    let root = std::env::temp_dir().join(format!("atk-symbol-{}", std::process::id()));
+    request(
+        &root,
+        json!([
+            {"command":"define_symbol","id":"cap","parts":[{"id":"rim","type":"rect","x":0,"y":0,"width":8,"height":4,"fill":"#ff0000"}]},
+            {"command":"put","shape":{"id":"one","type":"instance","symbol":"cap","transform":[1,0,0,1,12,7]}},
+            {"command":"duplicate","id":"one","new_id":"two"},
+            {"command":"transform","id":"two","translate":[10,0]},
+            {"command":"set_symbol_fill","symbol":"cap","part":"rim","fill":"#eef011"}
+        ]),
+        true,
+    );
+    let svg = request(&root, json!({"command":"export_svg"}), true);
+    assert_eq!(svg.as_str().unwrap().matches("#eef011").count(), 2);
+    assert_eq!(
+        request(&root, json!({"command":"bounds","id":"two"}), true)["x"],
+        22.0
+    );
+    let hits = request(&root, json!({"command":"hit_test","x":13,"y":8}), true);
+    assert_eq!(hits[0]["id"], "one");
+    request(&root, json!({"command":"remove_symbol","id":"cap"}), false);
+    request(
+        &root,
+        json!({"command":"put","shape":{"id":"bad","type":"instance","symbol":"missing"}}),
+        false,
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_drawing_retains_order_and_failed_layer_edits_roll_back() {
+    let root = std::env::temp_dir().join(format!(
+        "atk-vector-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dir = root.join(".vector/sessions/default");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("document.json");
+    let shape = |id: &str| json!({"id":id,"type":"rect","x":0,"y":0,"width":10,"height":10});
+    let legacy =
+        json!({"version":1,"width":32,"height":32,"shapes":[shape("back"),shape("front")]})
+            .to_string();
+    fs::write(&path, &legacy).unwrap();
+    let loaded = request(&root, json!({"command":"inspect"}), true);
+    assert_eq!(loaded["layers"][0]["shapes"][1]["id"], "front");
+    assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+
+    request(
+        &root,
+        json!([
+            {"command":"create_layer","id":"ink","name":"Ink"},
+            {"command":"move_shape","id":"front","layer":"ink","index":0},
+            {"command":"move_layer","id":"ink","index":0},
+            {"command":"update_layer","id":"ink","locked":true}
+        ]),
+        true,
+    );
+    let before = fs::read(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["layers"][0]["shapes"][0]["id"], "front");
+    request(
+        &root,
+        json!([
+            {"command":"remove","id":"back"},
+            {"command":"move_shape","id":"front","layer":"artwork","index":0}
+        ]),
+        false,
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_edits_advance_the_document_revision() {
+    let root = std::env::temp_dir().join(format!("atk-revision-{}", std::process::id()));
+    let shape = |id: &str| json!({"id":id,"type":"rect","x":0,"y":0,"width":10,"height":10});
+    request(&root, json!({"command":"put","shape":shape("first")}), true);
+    assert_eq!(request(&root, json!({"command":"inspect"}), true)["revision"], 1);
+
+    request(
+        &root,
+        json!([{"command":"put","shape":shape("second")},{"command":"remove","id":"missing"}]),
+        false,
+    );
+    assert_eq!(request(&root, json!({"command":"inspect"}), true)["revision"], 1);
+
+    request(
+        &root,
+        json!([{"command":"put","shape":shape("second")},{"command":"put","shape":shape("third")}]),
+        true,
+    );
+    assert_eq!(request(&root, json!({"command":"inspect"}), true)["revision"], 2);
+    fs::remove_dir_all(root).unwrap();
+}

@@ -1,0 +1,6 @@
+/target/
+/.agents/
+/.vector/
+/.team/
+/.playwright-mcp/
+/bash.exe.stackdump

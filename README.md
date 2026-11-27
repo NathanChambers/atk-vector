@@ -1,0 +1,98 @@
+# atk-vector
+
+Author vector drawings with a JSON CLI and review the saved artboard in a local browser viewer. Each project can hold multiple named drawing sessions.
+
+## Quickstart
+
+Install the tools from this checkout, then create a drawing and open its viewer.
+
+```sh
+cargo install --path . --locked
+echo '{"command":"put","shape":{"id":"sun","type":"ellipse","cx":80,"cy":80,"rx":36,"ry":36,"fill":"#ffb84d"}}' | atk-vector-cli --session drawing
+atk-vector --session drawing
+```
+
+Open the printed URL to view the drawing. Start the viewer without `--session` to pick from saved sessions. Drag to pan, scroll to zoom around the pointer, or pinch on a touchscreen. Click Fit artboard or press `F` to frame the drawing. The viewer keeps your position as CLI edits arrive. Both programs use the current directory unless you supply `--project DIR`. The CLI defaults to the `default` session. The OS chooses an available port by default. Use `--port PORT` for a fixed URL.
+
+## Authoring
+
+Pass a JSON command or array through stdin, `--command JSON`, or `--file FILE`. Replies are JSON objects with `ok` and either `result` or `error`. A failed command exits with a nonzero status. A batch saves its edits together after every command succeeds.
+
+| Command | Fields and behavior |
+| --- | --- |
+| `resize` | Set positive integer artboard `width` and `height`. Shape coordinates stay fixed. |
+| `put` | Supply a complete `shape`. A new ID draws on top of the specified `layer` (default `artwork`). Reusing an ID replaces that shape in place. |
+| `remove` | Delete the shape with the supplied `id`. |
+| `create_layer` | Add a topmost layer with a unique `id` and a display `name`. |
+| `update_layer` | Set any of `name`, `visible`, `locked`, `opacity` (0–1), `blend_mode` (normal, multiply, screen), or `effects` for an `id`. |
+| `move_layer` | Move layer `id` to its final zero-based `index`, counted from the back. |
+| `move_shape` | Move shape `id` to its final `index` within its current layer or a destination `layer`. |
+| `remove_layer` | Remove an empty layer by `id`. The default `artwork` layer is permanent. |
+| `inspect` | Return the versioned document, including shapes in paint order. |
+| `export_svg` | Return SVG markup, or write an SVG file with `--output FILE`. |
+| `export_png` | Write a transparent PNG at the artboard dimensions with `--output FILE`. |
+| `help` | List command names. |
+
+For file exports, send a single command such as `{"command":"export_png"}` to `atk-vector-cli --session drawing --output drawing.png`. Relative output paths use the current working directory. Windows uses Direct2D for PNG rendering. On macOS and Linux, install librsvg and make `rsvg-convert` available on PATH.
+
+A shape has an `id`, a `type`, and geometry in artboard units. Use `rect` with `x, y, width, height`, `ellipse` with `cx, cy, rx, ry`, or `path` with SVG path data in `d`. Optional `fill` and `stroke` take three- or six-digit hex colors or `none`. The defaults are a blue fill, no stroke, and a `stroke_width` of one unit.
+
+## Editing silhouettes and shading
+
+To cast a shadow from one shape onto another, duplicate the first shape, offset it in artboard units, and clip it to the receiving shape. The clip follows later edits to its source. Use `move_shape` to place the shadow below the original in the stacking order.
+
+```json
+[
+  {"command":"duplicate","id":"west-forewing","new_id":"wing-shadow","fill":"#312237"},
+  {"command":"transform","id":"wing-shadow","translate":[4,7]},
+  {"command":"clip","id":"wing-shadow","source":"west-hind-teal"},
+  {"command":"bounds","id":"wing-shadow"}
+]
+```
+
+- Use `group` with an `id` and a `shapes` array to name a selection on one layer. Grouping preserves draw order. Duplicate, transform, or recolor the group by ID. Duplicating a group names its children `new_id/original_id` and redirects internal clips to the copies. Use `ungroup` to release the members.
+- A transform applies `scale:[sx,sy]`, then `rotate` in degrees around `pivot:[x,y]` (default origin), then `translate:[dx,dy]`. A negative scale mirrors the selection.
+- A clip uses the source's filled outline, including its transform, regardless of its paint or layer visibility. The source retains its own appearance. Use `unclip` on the target to detach it.
+- Use `boolean` with a fresh `id`, `left` and `right` shape IDs, and an `op` of `union`, `intersect`, or `subtract`. Subtraction cuts the right outline from the left. The result is an independent path, and both operands stay editable. Curves are flattened for boolean and spatial calculations with a target tolerance of 0.05 artboard units.
+- Use `set_fill` with an `id` and a `fill`. Both fill and stroke also accept gradients on a shape. A linear fill can be `{"type":"linear","from":[0,0],"to":[24,0],"stops":[{"offset":0,"color":"#312237"},{"offset":1,"color":"#312237","opacity":0}]}`. A radial gradient uses `"type":"radial"`, `center:[x,y]`, and a positive `radius` with the same stops. Coordinates are local to the shape.
+- `bounds` returns the clipped fill-and-stroke extent for a shape or group, or null for empty geometry. `hit_test` takes artboard `x` and `y` and returns shapes front to back on visible, nonzero-opacity layers. Both queries use geometry and exclude layer effects. A transparent gradient stop still participates in picking.
+
+## Querying geometry for other ATK tools
+
+For mesh profiles, query `{"command":"contours","id":"emblem","tolerance":0.05}` with a shape or group ID. Each entry identifies its shape and optional symbol part, with ordered point pairs in artboard units (X right, Y down). Transforms are applied. Closed subpaths within each primitive resolve to nonzero-fill boundaries, with `hole:true` on inner boundaries. Open subpaths retain their direction. Geometry excludes paint, stroke width, clips, and layer effects. Curve tolerance defaults to 0.05 artboard units; closed boundaries use the geometry engine's four-decimal precision. To extrude a simple closed outer contour in atk-mesh, scale its points into mesh units, flip Y for a Y-up plane, and pass them to `extrude_polygon`.
+
+## Shared symbols
+
+Use `define_symbol` to create or replace an ordered list of primitive shapes in local coordinates. Each part has an ID local to its symbol. Place the symbol using a shape of type `instance` with a `symbol` reference. Instances support transforms, groups, clipping, duplication, bounds and hit testing. Paint belongs to the definition. A shared edit affects every placement, including placements on locked layers. Remove all placements before using `remove_symbol`.
+
+```json
+[
+  {"command":"define_symbol","id":"cap","parts":[{"id":"face","type":"rect","x":-20,"y":-20,"width":40,"height":40,"fill":"#681332"}]},
+  {"command":"put","shape":{"id":"first-cap","type":"instance","symbol":"cap","transform":[1,0,0,1,64,64]}},
+  {"command":"set_symbol_fill","symbol":"cap","part":"face","fill":"#240f1c"}
+]
+```
+
+Use `inspect` to retrieve the definition before editing geometry or changing the part order with `define_symbol`. Symbol documents use format version 4.
+
+## Layer appearance
+
+Open **Layers** in the viewer to inspect the drawing from front to back. Check or uncheck any layer to show or hide it in the current preview. Reload the page to restore the saved visibility. Use `update_layer` through the CLI or MCP to save a visibility change for SVG and PNG exports.
+
+Layers and their shapes are stored back to front. Shape IDs are unique throughout the drawing. Hiding a layer excludes it from the rendered artboard. Locking protects its contents, order, and properties until an update sets `locked` to false.
+
+Effects apply to the combined layer in array order. A blur radius is the Gaussian standard deviation in artboard units (0–250). A drop shadow uses the same radius, signed offsets, and a six-digit hex color. After effects, the renderer applies layer opacity and blends the result with the layers below. Set `effects` to an empty array to clear the stack.
+
+This batch moves the sun from the quickstart onto a new layer and gives it a shadow.
+
+```json
+[
+  {"command":"create_layer","id":"light","name":"Light"},
+  {"command":"move_shape","id":"sun","layer":"light","index":0},
+  {"command":"update_layer","id":"light","opacity":0.8,"blend_mode":"screen","effects":[{"type":"blur","radius":1},{"type":"drop_shadow","dx":4,"dy":6,"radius":3,"color":"#604030"}]}
+]
+```
+
+Version 1 drawings open with their shapes in a single layer named Artwork. Reading or exporting leaves the original file intact. The next successful edit saves the layered version.
+
+The first edit creates `.vector/sessions/<id>/document.json`. New drawings start at 800 × 600 with a transparent background. The viewer displays transparency on white.
