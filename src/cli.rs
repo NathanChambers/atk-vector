@@ -317,6 +317,7 @@ fn mcp_catalog() -> Vec<Value> {
     let mut tools: Vec<_> = definitions.as_object().unwrap().iter().map(|(name, schema)| {
         let mut schema = schema.clone();
         if matches!(name.as_str(), "export_svg" | "export_png") {
+            schema["additionalProperties"] = json!(false);
             schema["properties"]["output_path"] = json!({"type":"string"});
             if name == "export_png" {
                 schema["required"] = json!(["output_path"]);
@@ -328,7 +329,28 @@ fn mcp_catalog() -> Vec<Value> {
     tools
 }
 
+fn validate_export_fields(request: &Value) -> Result<()> {
+    let Some(arguments) = request.as_object() else {
+        return Ok(());
+    };
+    let Some(command @ ("export_svg" | "export_png")) = arguments.get("command").and_then(Value::as_str) else {
+        return Ok(());
+    };
+
+    let unsupported = arguments.keys().find(|field| !matches!(field.as_str(), "command" | "output_path"));
+    if let Some(field) = unsupported {
+        return Err(format!("{command} exports the whole artboard and does not accept {field:?}").into());
+    }
+
+    Ok(())
+}
+
 fn execute_request(project: &std::path::Path, session: &str, request: Value, output: Option<PathBuf>) -> Result<Value> {
+    let requests = request.as_array().map_or(std::slice::from_ref(&request), Vec::as_slice);
+    for request in requests {
+        validate_export_fields(request)?;
+    }
+
     let batch = request.is_array();
     let commands: Vec<Command> = if batch {
         serde_json::from_value(request)?

@@ -200,6 +200,28 @@ fn legacy_drawing_retains_order_and_failed_layer_edits_roll_back() {
 }
 
 #[test]
+fn unsupported_export_selectors_leave_the_saved_artboard_unchanged() {
+    let root = std::env::temp_dir().join(format!("atk-export-selector-{}", std::process::id()));
+    request(&root, json!({"command":"resize","width":64,"height":32}), true);
+    let document = root.join(".vector/sessions/default/document.json");
+    let before = fs::read(&document).unwrap();
+
+    request(
+        &root,
+        json!([
+            {"command":"resize","width":16,"height":16},
+            {"command":"export_svg","id":"normal-badge"}
+        ]),
+        false,
+    );
+
+    let svg = request(&root, json!({"command":"export_svg"}), true);
+    assert!(svg.as_str().unwrap().contains("width=\"64\" height=\"32\""));
+    assert_eq!(fs::read(&document).unwrap(), before);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn saved_edits_advance_the_document_revision() {
     let root = std::env::temp_dir().join(format!("atk-revision-{}", std::process::id()));
     let shape = |id: &str| json!({"id":id,"type":"rect","x":0,"y":0,"width":10,"height":10});

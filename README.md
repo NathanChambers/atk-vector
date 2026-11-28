@@ -14,6 +14,8 @@ atk-vector --session drawing
 
 Open the printed URL to view the drawing. Start the viewer without `--session` to pick from saved sessions. Drag to pan, scroll to zoom around the pointer, or pinch on a touchscreen. Click Fit artboard or press `F` to frame the drawing. The viewer keeps your position as CLI edits arrive. Both programs use the current directory unless you supply `--project DIR`. The CLI defaults to the `default` session. The OS chooses an available port by default. Use `--port PORT` for a fixed URL.
 
+The viewer listens on loopback by default. To open the read-only viewer on another device on a trusted local network, run `atk-vector --lan` and use `http://<host-LAN-IP>:<port>` on the other device. Use the host’s IPv4 address and the port printed at startup.
+
 ## Authoring
 
 Pass a JSON command or array through stdin, `--command JSON`, or `--file FILE`. Replies are JSON objects with `ok` and either `result` or `error`. A failed command exits with a nonzero status. A batch saves its edits together after every command succeeds.
@@ -32,6 +34,8 @@ Pass a JSON command or array through stdin, `--command JSON`, or `--file FILE`. 
 | `export_svg` | Return SVG markup, or write an SVG file with `--output FILE`. |
 | `export_png` | Write a transparent PNG at the artboard dimensions with `--output FILE`. |
 | `help` | List command names. |
+
+SVG and PNG exports always use the whole artboard. Export commands reject unsupported fields such as a shape ID or region.
 
 For file exports, send a single command such as `{"command":"export_png"}` to `atk-vector-cli --session drawing --output drawing.png`. Relative output paths use the current working directory. Windows uses Direct2D for PNG rendering. On macOS and Linux, install librsvg and make `rsvg-convert` available on PATH.
 
