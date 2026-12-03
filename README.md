@@ -2,19 +2,42 @@
 
 Author vector drawings with a JSON CLI and review the saved artboard in a local browser viewer. Each project can hold multiple named drawing sessions.
 
-## Quickstart
+## What you can do
 
-Install the tools from this checkout, then create a drawing and open its viewer.
+- Create vector artwork with editable shapes, layers, and shared symbols.
+- Review drawings in a local browser and query precise geometry for other tools.
+- Export whole artboards as SVG or transparent PNG.
+
+## Install
+
+Install a stable Rust toolchain. From the atk-vector source checkout, run:
 
 ```sh
 cargo install --path . --locked
+```
+
+Cargo installs `atk-vector-cli` for your agent and `atk-vector` for the browser viewer. Both go in Cargo's bin directory, usually `~/.cargo/bin`.
+
+## Use with an agent
+
+Add the [`atk-vector` skill](.agents/skills/atk-vector/SKILL.md) using your agent's skill installation instructions. Open the agent in your project directory and give it a task.
+
+> Draw a simple sun icon on its own layer and export the artboard as SVG.
+
+## Open the viewer
+
+Run `atk-vector` from your project directory and open the printed URL. Choose a saved drawing or pass `--session ID` to open one directly. Drag to pan, scroll to zoom, and press `F` to fit the artboard.
+
+The viewer listens on loopback by default. To open the read-only viewer on another device on a trusted local network, run `atk-vector --lan` and use `http://<host-LAN-IP>:<port>` on the other device. Use the host’s IPv4 address and the port printed at startup.
+
+## Create a drawing from the CLI
+
+Run these commands in your project directory. Pass `--project DIR` to use a different directory.
+
+```sh
 echo '{"command":"put","shape":{"id":"sun","type":"ellipse","cx":80,"cy":80,"rx":36,"ry":36,"fill":"#ffb84d"}}' | atk-vector-cli --session drawing
 atk-vector --session drawing
 ```
-
-Open the printed URL to view the drawing. Start the viewer without `--session` to pick from saved sessions. Drag to pan, scroll to zoom around the pointer, or pinch on a touchscreen. Click Fit artboard or press `F` to frame the drawing. The viewer keeps your position as CLI edits arrive. Both programs use the current directory unless you supply `--project DIR`. The CLI defaults to the `default` session. The OS chooses an available port by default. Use `--port PORT` for a fixed URL.
-
-The viewer listens on loopback by default. To open the read-only viewer on another device on a trusted local network, run `atk-vector --lan` and use `http://<host-LAN-IP>:<port>` on the other device. Use the host’s IPv4 address and the port printed at startup.
 
 ## Authoring
 
@@ -100,3 +123,7 @@ This batch moves the sun from the quickstart onto a new layer and gives it a sha
 Version 1 drawings open with their shapes in a single layer named Artwork. Reading or exporting leaves the original file intact. The next successful edit saves the layered version.
 
 The first edit creates `.vector/sessions/<id>/document.json`. New drawings start at 800 × 600 with a transparent background. The viewer displays transparency on white.
+
+## License
+
+[MIT](LICENSE)
