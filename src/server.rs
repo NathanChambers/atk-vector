@@ -10,7 +10,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use atk_vector::{Document, Result, session_dir};
+use atk_vector::{Document, Result, session_dir, viewer_context};
 
 fn main() -> Result<()> {
     let mut explicit_session = false;
@@ -188,6 +188,24 @@ fn serve(
             "text/html",
             include_str!("../web/index.html").to_string(),
         ),
+        (Some("GET"), "/viewer-captures.js") => ("200 OK", "text/javascript", include_str!("../web/viewer-captures.js").to_string()),
+        (Some("GET"), "/viewer-captures.css") => ("200 OK", "text/css", include_str!("../web/viewer-captures.css").to_string()),
+        (Some("GET"), "/api/viewer-snapshots") if stream.peer_addr()?.ip().is_loopback() => {
+            let result = if let Some(id) = query.strip_prefix("id=") {
+                viewer_context::get(project, Some(id), true, |session| viewer_context::model_revision(project, session))
+            } else {
+                viewer_context::list(project, true)
+            };
+            capture_response(result)
+        }
+        (Some("POST"), "/api/viewer-context") => {
+            let peer = stream.peer_addr()?;
+            let port = stream.local_addr()?.port();
+            let result = read_capture(&mut reader, peer, port)
+                .and_then(|request| viewer_context::update(project, request, |session| viewer_context::model_revision(project, session)));
+            capture_response(result)
+        }
+        (Some("GET"), "/api/viewer-pick") => capture_response(pick_shape(project, query)),
         (Some("GET"), "/api/sessions") => {
             let mut sessions: Vec<_> = saved_sessions(project).map(|(id, _)| id).collect();
             sessions.sort();
@@ -236,4 +254,62 @@ fn serve(
         body.len()
     )?;
     Ok(())
+}
+
+fn capture_response(result: std::result::Result<serde_json::Value, String>) -> (&'static str, &'static str, String) {
+    let (status, body) = match result {
+        Ok(result) => ("200 OK", json!({"ok":true,"result":result})),
+        Err(error) => ("400 Bad Request", json!({"ok":false,"error":error})),
+    };
+    (status, "application/json", body.to_string())
+}
+
+fn read_capture(reader: &mut impl BufRead, peer: std::net::SocketAddr, port: u16) -> std::result::Result<viewer_context::Request, String> {
+    use std::io::Read;
+    let mut host = None;
+    let mut origin = None;
+    let mut content_type = None;
+    let mut length = None;
+    let mut headers = reader.take(16 * 1024);
+    loop {
+        let mut line = String::new();
+        if headers.read_line(&mut line).map_err(|error| error.to_string())? == 0 {
+            return Err("Incomplete request headers".into());
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        let (name, value) = line.split_once(':').ok_or("Invalid header")?;
+        let slot = match name.to_ascii_lowercase().as_str() {
+            "host" => &mut host,
+            "origin" => &mut origin,
+            "content-type" => &mut content_type,
+            "content-length" => &mut length,
+            "transfer-encoding" => return Err("Viewer context requires a fixed request body".into()),
+            _ => continue,
+        };
+        if slot.replace(value.trim().to_owned()).is_some() {
+            return Err("Duplicate request header".into());
+        }
+    }
+    let size = length.and_then(|value| value.parse::<usize>().ok()).filter(|size| *size <= 128 * 1024).ok_or("Invalid viewer context body length")?;
+    let mut body = vec![0; size];
+    reader.read_exact(&mut body).map_err(|error| error.to_string())?;
+    if !viewer_context::same_origin(peer, port, host.as_deref().unwrap_or_default(), origin.as_deref().unwrap_or_default()) {
+        return Err("Viewer context requests require the local viewer origin".into());
+    }
+    if content_type.as_deref() != Some("application/json") {
+        return Err("Expected application/json".into());
+    }
+    serde_json::from_slice(&body).map_err(|error| error.to_string())
+}
+
+fn pick_shape(project: &Path, query: &str) -> std::result::Result<serde_json::Value, String> {
+    let parameters: BTreeMap<_, _> = query.split('&').filter_map(|entry| entry.split_once('=')).collect();
+    let session = parameters.get("session").ok_or("Expected a saved session")?;
+    let x = parameters.get("x").and_then(|value| value.parse::<f64>().ok()).filter(|value| value.is_finite()).ok_or("Expected a finite X coordinate")?;
+    let y = parameters.get("y").and_then(|value| value.parse::<f64>().ok()).filter(|value| value.is_finite()).ok_or("Expected a finite Y coordinate")?;
+    let directory = session_dir(project, session).map_err(|error| error.to_string())?;
+    let document = Document::load(&directory).map_err(|error| error.to_string())?;
+    document.hit_test(x, y).map_err(|error| error.to_string())
 }

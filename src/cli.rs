@@ -1,4 +1,5 @@
 mod build_identity;
+mod editor_jobs;
 #[allow(dead_code)]
 mod mcp;
 
@@ -8,8 +9,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     env, fs,
+    ffi::OsString,
     io::{self, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 use atk_vector::{
@@ -98,6 +100,10 @@ fn describe_field(
 }
 
 define_commands! {
+    ListViewerSessions,
+    ViewerContext { id: Option<String> },
+    ListViewerSnapshots,
+    ViewerSnapshot { id: String },
     DefineSymbol {
         id: String,
         parts: Vec<Shape>,
@@ -240,10 +246,15 @@ fn run() -> Result<Value> {
     let mut input = None;
     let mut output = None;
     let mut mcp_mode = false;
+    let mut editor_host = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--mcp" {
             mcp_mode = true;
+            continue;
+        }
+        if arg == "--editor-job-host" {
+            editor_host = true;
             continue;
         }
         if arg == "--commands" {
@@ -251,7 +262,7 @@ fn run() -> Result<Value> {
         }
         if arg == "--help" || arg == "-h" {
             return Ok(json!(
-                "atk-vector-cli [--project DIR] [--session ID] [--file FILE | --command JSON] [--output FILE]; accepts JSON commands or arrays via stdin. Use --mcp for stdio MCP or --commands for machine-readable help. Use --version or -V for build identity."
+                "atk-vector-cli [--project DIR] [--session ID] [--file FILE | --command JSON] [--output FILE]; accepts JSON commands or arrays via stdin. Use batch_submit, batch_status, and editor_lease for reconnectable session jobs. Use --mcp for stdio MCP or --commands for machine-readable help. Use --version or -V for build identity."
             ));
         }
         let value = args.next().ok_or("Missing option value")?;
@@ -264,6 +275,12 @@ fn run() -> Result<Value> {
             _ => return Err(format!("Unknown or repeated option {arg}").into()),
         }
     }
+    if editor_host {
+        let directory = session_dir(&project, &session)?;
+        editor_jobs::serve(&directory, move |request| execute_job(&project, &session, request))?;
+        return Ok(Value::Null);
+    }
+
     if mcp_mode {
         project = fs::canonicalize(&project)?;
         env::set_current_dir(&project)?;
@@ -272,13 +289,8 @@ fn run() -> Result<Value> {
             if name == "batch" {
                 mcp::batch_commands(arguments)?;
             }
-            let output = match arguments.get("output_path") {
-                Some(path) if matches!(name, "export_png" | "export_svg") => {
-                    Some(PathBuf::from(path.as_str().ok_or("output_path must be a string")?))
-                }
-                _ => None,
-            };
-            mcp_execute(&project, &session, name, arguments, output)
+            let output = export_path(name, arguments)?;
+            dispatch(&project, &session, name, arguments, output)
                 .map(|reply| json!({"ok":true,"result":reply}))
         })?;
         return Ok(Value::Null);
@@ -293,8 +305,51 @@ fn run() -> Result<Value> {
     };
     let request: Value = serde_json::from_str(source.trim_start_matches('\u{feff}'))?;
     Ok(mcp::call_local(request, "batch", |name, arguments| {
-        mcp_execute(&project, &session, name, arguments, output)
+        dispatch(&project, &session, name, arguments, output)
     })?)
+}
+
+fn dispatch(project: &Path, session: &str, name: &str, arguments: &Value, output: Option<PathBuf>) -> std::result::Result<Value, String> {
+    if !editor_jobs::is_control(name) {
+        return mcp_execute(project, session, name, arguments, output, &mut None);
+    }
+    if output.is_some() {
+        return Err("--output requires a single export command".into());
+    }
+
+    let project = std::path::absolute(project).map_err(|error| error.to_string())?;
+    let directory = session_dir(&project, session).map_err(|error| error.to_string())?;
+    let launch_args = [OsString::from("--project"), project.into_os_string(), "--session".into(), session.into()];
+    let request = mcp::native_command(name, arguments)?;
+    let mut reply = editor_jobs::route(&directory, &launch_args, &request)?;
+    Ok(reply["result"].take())
+}
+
+fn execute_job(project: &Path, session: &str, request: Value) -> Value {
+    let mut saved_revision = None;
+    let outcome = mcp::call_local(request, "batch", |name, arguments| {
+        let output = export_path(name, arguments)?.map(|path| project.join(path));
+        mcp_execute(project, session, name, arguments, output, &mut saved_revision)
+    });
+    match outcome {
+        Ok(reply) => {
+            let mut receipt = json!({"ok":true,"result":reply});
+            if let Some(revision) = saved_revision {
+                receipt["saved_revision"] = json!(revision);
+            }
+            receipt
+        }
+        Err(error) => json!({"ok":false,"error":error}),
+    }
+}
+
+fn export_path(name: &str, arguments: &Value) -> std::result::Result<Option<PathBuf>, String> {
+    match arguments.get("output_path") {
+        Some(path) if matches!(name, "export_png" | "export_svg") => {
+            Ok(Some(PathBuf::from(path.as_str().ok_or("output_path must be a string")?)))
+        }
+        _ => Ok(None),
+    }
 }
 
 fn mcp_execute(
@@ -303,13 +358,14 @@ fn mcp_execute(
     name: &str,
     arguments: &Value,
     output: Option<PathBuf>,
+    saved_revision: &mut Option<u64>,
 ) -> std::result::Result<Value, String> {
     let request = if name == "batch" {
         arguments.get("commands").filter(|value| value.is_array()).cloned().ok_or("Expected commands array")?
     } else {
         mcp::native_command(name, arguments)?
     };
-    execute_request(project, session, request, output).map_err(|error| error.to_string())
+    execute_request(project, session, request, output, saved_revision).map_err(|error| error.to_string())
 }
 
 fn mcp_catalog() -> Vec<Value> {
@@ -326,6 +382,7 @@ fn mcp_catalog() -> Vec<Value> {
         mcp::tool(name, schema)
     }).collect();
     tools.push(mcp::batch_tool("batch"));
+    tools.extend(editor_jobs::tools());
     tools
 }
 
@@ -345,7 +402,7 @@ fn validate_export_fields(request: &Value) -> Result<()> {
     Ok(())
 }
 
-fn execute_request(project: &std::path::Path, session: &str, request: Value, output: Option<PathBuf>) -> Result<Value> {
+fn execute_request(project: &Path, session: &str, request: Value, output: Option<PathBuf>, saved_revision: &mut Option<u64>) -> Result<Value> {
     let requests = request.as_array().map_or(std::slice::from_ref(&request), Vec::as_slice);
     for request in requests {
         validate_export_fields(request)?;
@@ -380,6 +437,10 @@ fn execute_request(project: &std::path::Path, session: &str, request: Value, out
             c,
             Command::Help { .. }
                 | Command::Inspect
+                | Command::ListViewerSessions
+                | Command::ViewerContext { .. }
+                | Command::ListViewerSnapshots
+                | Command::ViewerSnapshot { .. }
                 | Command::Bounds { .. }
                 | Command::Contours { .. }
                 | Command::HitTest { .. }
@@ -393,7 +454,8 @@ fn execute_request(project: &std::path::Path, session: &str, request: Value, out
         None
     };
     let path = dir.join("document.json");
-    let mut doc = if path.try_exists()? {
+    let exists = path.try_exists()?;
+    let mut doc = if exists {
         Document::load(&dir)?
     } else {
         Document::default()
@@ -401,6 +463,11 @@ fn execute_request(project: &std::path::Path, session: &str, request: Value, out
     let mut replies = Vec::new();
     for command in commands {
         let reply = match command {
+            Command::ListViewerSessions => atk_vector::viewer_context::list(project, false)?,
+            Command::ListViewerSnapshots => atk_vector::viewer_context::list(project, true)?,
+            Command::ViewerContext { id } => atk_vector::viewer_context::get(project, id.as_deref(), false, |id| atk_vector::viewer_context::model_revision(project, id))?,
+            Command::ViewerSnapshot { id } => atk_vector::viewer_context::get(project, Some(&id), true, |id| atk_vector::viewer_context::model_revision(project, id))?,
+
             Command::Help { topic: Some(topic) } if topic == "contours" => json!({
                 "example":{"command":"contours","id":"emblem","tolerance":0.05},
                 "result":"Transformed geometry by shape and symbol part in artboard units (X right, Y down). Open lines and nonzero-fill closed boundaries are separate. Paint and clips are excluded.",
@@ -549,6 +616,10 @@ fn execute_request(project: &std::path::Path, session: &str, request: Value, out
     if editing {
         doc.save(&dir)?;
     }
+    if editing || exists {
+        *saved_revision = Some(doc.revision);
+    }
+
     Ok(if batch {
         json!(replies)
     } else {

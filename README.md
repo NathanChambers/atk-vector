@@ -43,6 +43,10 @@ atk-vector --session drawing
 
 Pass a JSON command or array through stdin, `--command JSON`, or `--file FILE`. Replies are JSON objects with `ok` and either `result` or `error`. A failed command exits with a nonzero status. A batch saves its edits together after every command succeeds.
 
+For a long operation, send `batch_submit` through the CLI or MCP with a stable `id` and a `commands` array. The session's editor runs the job after the client disconnects. Repeat the same ID and commands if the acknowledgement is lost, then poll `batch_status` with that ID. Add `"reply":1` to retrieve the first command's saved reply. Background jobs stop on the first failed command and preserve earlier successful commands. For a background PNG or SVG export, put `output_path` on the export command. Relative paths resolve from the project.
+
+Use `editor_lease` with the action `status`, `renew`, `pin`, `unpin`, or `close_when_idle` to control the session's editor lifetime.
+
 | Command | Fields and behavior |
 | --- | --- |
 | `resize` | Set positive integer artboard `width` and `height`. Shape coordinates stay fixed. |
@@ -127,3 +131,11 @@ The first edit creates `.vector/sessions/<id>/document.json`. New drawings start
 ## License
 
 [MIT](LICENSE)
+
+## Viewer snapshots
+
+Open **Snapshots** to save the current view. Leave the name blank for a short default. Use **Copy reference** to paste an exact snapshot ID into an agent request, **Restore** to return to a saved view, or **Delete** to remove the snapshot.
+
+Vector captures include the current artboard, pan and zoom, preview layer visibility, and selected shapes. Click a shape to select it. Use Ctrl or Command to extend the selection.
+
+The CLI and MCP expose `list_viewer_sessions`, `viewer_context`, `list_viewer_snapshots`, and `viewer_snapshot`. Pass the copied ID as `id` to `viewer_snapshot`. Snapshots live in a separate viewer metadata directory and preserve the authored model. A snapshot reports whether its model revision has changed.

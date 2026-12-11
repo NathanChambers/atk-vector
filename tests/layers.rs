@@ -4,6 +4,8 @@ use std::{
     io::Write,
     path::Path,
     process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 fn request(project: &Path, command: Value, success: bool) -> Value {
@@ -24,6 +26,38 @@ fn request(project: &Path, command: Value, success: bool) -> Value {
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.success(), success, "{reply}");
     reply["result"].clone()
+}
+
+#[test]
+fn editor_job_keeps_vector_edits_and_export_reply_across_cli_invocations() {
+    let root = std::env::temp_dir().join(format!("atk-vector-editor-job-{}", std::process::id()));
+    let submit = json!({"command":"batch_submit","id":"render-drawing","commands":[
+        {"command":"resize","width":40,"height":30},
+        {"command":"export_svg","output_path":"drawing.svg"},
+        {"command":"resize","width":0,"height":30},
+        {"command":"resize","width":90,"height":80}
+    ]});
+    assert_eq!(request(&root, submit.clone(), true)["id"], "render-drawing");
+    let status_request = json!({"command":"batch_status","id":"render-drawing"});
+    let started = Instant::now();
+    let status = loop {
+        let status = request(&root, status_request.clone(), true);
+        if status["state"] == "failed" {
+            break status;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{status}");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status["failed_command"], 3);
+    assert_eq!(status["saved_revision"], 1);
+    assert_eq!(request(&root, submit, true)["state"], "failed");
+    let receipt = request(&root, json!({"command":"batch_status","id":"render-drawing","reply":2}), true);
+    assert_eq!(receipt["reply"]["ok"], true);
+    assert!(fs::read_to_string(root.join("drawing.svg")).unwrap().contains("<svg"));
+    let drawing = request(&root, json!({"command":"inspect"}), true);
+    assert_eq!(drawing["width"], 40);
+    assert_eq!(drawing["revision"], 1);
+    assert_eq!(request(&root, json!({"command":"editor_lease","action":"close_when_idle"}), true)["closing"], true);
 }
 
 #[test]

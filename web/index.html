@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>atk-vector</title>
+<link rel="stylesheet" href="/viewer-captures.css">
 <style>
 * { box-sizing: border-box }
 body { margin: 0; color: #eaeaf2; background: #25272e; font: 15px "Inter", system-ui, sans-serif }
@@ -35,7 +36,8 @@ main.dragging { cursor: grabbing }
 img { position: absolute; left: 0; top: 0; pointer-events: none; background: white; box-shadow: 0 6px 30px #14141966 }
 #fit { position: absolute; z-index: 2; right: 20px; bottom: 20px; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid #505970; border-radius: 6px; background: #202936; color: #e7e9ef; cursor: pointer }
 #fit:hover { background: #344556 }
-#layers-toggle { margin-left: auto; pointer-events: auto; display: flex; align-items: center; gap: 7px; min-height: 36px }
+#snapshots-open { margin-left: auto; }
+#layers-toggle { pointer-events: auto; display: flex; align-items: center; gap: 7px; min-height: 36px }
 #layers-toggle[aria-expanded="true"] { background: #344556 }
 #layers-panel { position: absolute; z-index: 2; top: 60px; right: 20px; width: min(254px, calc(100vw - 40px)); max-height: calc(100dvh - 130px); overflow: auto; padding: 6px; background: #202936; border: 1px solid #505970; border-radius: 8px; box-shadow: 0 8px 24px #0004 }
 #layers-panel h2 { margin: 7px 8px 10px; font-size: 14px }
@@ -43,6 +45,8 @@ img { position: absolute; left: 0; top: 0; pointer-events: none; background: whi
 #layer-list label:hover { background: #344556; border-radius: 4px }
 #layer-list input { accent-color: #a9d4c1; flex: none }
 #layer-list input:not(:checked) + span { color: #b1b8c4 }
+#layer-list label[data-selected] { background: #334c52; border-radius: 4px; }
+#shape-pick { position: absolute; width: 10px; height: 10px; transform: translate(-50%, -50%); border: 2px solid #104e44; border-radius: 50%; outline: 1px solid white; pointer-events: none; }
 @media (min-width: 720px) {
   body:has(#layers-panel:not([hidden])) main { width: calc(100% - 280px) }
 }
@@ -55,6 +59,7 @@ img { position: absolute; left: 0; top: 0; pointer-events: none; background: whi
         <span id="revision" role="status"></span>
       </div>
     </div>
+    <button id="snapshots-open" type="button">Snapshots</button>
     <button id="layers-toggle" type="button" aria-controls="layers-panel" aria-expanded="false" hidden><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>Layers</button>
 </header>
 <aside id="layers-panel" aria-label="Layer inspector" hidden>
@@ -66,11 +71,14 @@ img { position: absolute; left: 0; top: 0; pointer-events: none; background: whi
     <div id="workspace-results" role="listbox" aria-label="Vector workspaces"></div>
     <p id="workspace-empty" role="status" hidden>No matching workspaces.</p>
   </dialog>
-<main><p role="status">Loading drawing…</p><img hidden alt="Vector artboard"></main>
+<main><p role="status">Loading drawing…</p><img hidden alt="Vector artboard"><span id="shape-pick" hidden aria-hidden="true"></span></main>
 <button id="fit" type="button" aria-label="Fit artboard" title="Fit artboard (F)" aria-keyshortcuts="F" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><rect x="8" y="9" width="8" height="6" rx="1"/></svg></button>
-<script>
+<script type="module">
+import { viewerCaptures } from './viewer-captures.js';
+
 const drawing = document.querySelector('img');
 const message = document.querySelector('main p');
+const marker = document.getElementById('shape-pick');
 const workspaceButton = document.getElementById('workspace-open');
 const workspacePath = document.getElementById('workspace-path');
 const revisionLabel = document.getElementById('revision');
@@ -93,6 +101,12 @@ let layerSignature = '';
 let refreshGeneration = 0;
 let refreshPending = false;
 let refreshTask = null;
+let drawingRevision = null;
+let selectedLayer = null;
+let selectedShapes = [];
+let selectedPoint = null;
+let tap = null;
+let pickGeneration = 0;
 
 layerButton.addEventListener('click', () => {
   layerPanel.hidden = !layerPanel.hidden;
@@ -105,6 +119,8 @@ function showLayers(layers) {
   const focused = document.activeElement.dataset?.layer;
   layerList.replaceChildren(...layers.map(layer => {
     const row = document.createElement('label');
+    row.dataset.layer = layer.id;
+    row.toggleAttribute('data-selected', selectedLayer === layer.id);
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.dataset.layer = layer.id;
@@ -121,6 +137,7 @@ function showLayers(layers) {
 
 layerList.addEventListener('change', event => {
   const input = event.target;
+  selectShapes(input.dataset.layer, [], null);
   if (input.checked === input.defaultChecked) {
     previewVisibility.delete(input.dataset.layer);
   } else {
@@ -156,6 +173,11 @@ function paintView() {
   const spacing = 16 * 2 ** (Math.log2(scale) - Math.floor(Math.log2(scale)));
   viewport.style.backgroundSize = `${spacing}px ${spacing}px`;
   viewport.style.backgroundPosition = `${x % spacing}px ${y % spacing}px`;
+  marker.hidden = selectedPoint === null || drawing.hidden;
+  if (selectedPoint !== null) {
+    marker.style.left = `${x + selectedPoint[0] * scale}px`;
+    marker.style.top = `${y + selectedPoint[1] * scale}px`;
+  }
 }
 
 function fitScale() {
@@ -195,6 +217,7 @@ viewport.addEventListener('wheel', event => {
 viewport.addEventListener('pointerdown', event => {
   if (drawing.hidden || event.button > 1 || pointers.size >= 2) return;
   event.preventDefault();
+  tap = event.button === 0 && pointers.size === 0 ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
   viewport.setPointerCapture(event.pointerId);
   pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
   viewport.classList.add('dragging');
@@ -202,6 +225,7 @@ viewport.addEventListener('pointerdown', event => {
 viewport.addEventListener('pointermove', event => {
   const last = pointers.get(event.pointerId);
   if (!last) return;
+  if (tap && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 4) tap = null;
   const next = {x: event.clientX, y: event.clientY};
   const other = [...pointers.values()].find(point => point !== last);
   if (other) {
@@ -215,6 +239,14 @@ viewport.addEventListener('pointermove', event => {
   pointers.set(event.pointerId, next);
   fitted = false;
   paintView();
+});
+viewport.addEventListener('pointerup', event => {
+  if (event.pointerId === tap?.id) {
+    const rect = drawing.getBoundingClientRect();
+    const point = [(event.clientX - rect.left) / scale, (event.clientY - rect.top) / scale];
+    void pick(point, event.ctrlKey || event.metaKey);
+  }
+  tap = null;
 });
 viewport.addEventListener('lostpointercapture', event => {
   pointers.delete(event.pointerId);
@@ -315,7 +347,7 @@ async function refresh() {
         }
         if (firstDiscovery) {
             firstDiscovery = false;
-            if (!selected) openWorkspaces();
+            if (!selected && !new URLSearchParams(location.search).has('view_snapshots')) openWorkspaces();
         }
         if (!selected) {
             message.textContent = 'Choose a saved workspace.';
@@ -326,6 +358,8 @@ async function refresh() {
         const {svg, layers, revision} = await response.json();
         if (generation !== refreshGeneration) return;
         revisionLabel.textContent = `rev ${revision}`;
+        if (drawingRevision !== revision) selectShapes(null, [], null);
+        drawingRevision = revision;
         showLayers(layers);
         layerButton.hidden = false;
         const preview = previewSvg(svg, layers);
@@ -341,9 +375,12 @@ async function refresh() {
         }
         drawing.hidden = fitButton.hidden = false;
         message.hidden = true;
+        captures?.afterLoad();
     } catch (error) {
         if (generation !== refreshGeneration) return;
         revisionLabel.textContent = '';
+        drawingRevision = null;
+        marker.hidden = true;
         layerPanel.hidden = layerButton.hidden = true;
         layerButton.setAttribute('aria-expanded', 'false');
         drawing.hidden = fitButton.hidden = true;
@@ -351,6 +388,86 @@ async function refresh() {
         message.textContent = error.message;
     }
 }
+
+function selectShapes(layer, shapes, point) {
+    selectedLayer = layer;
+    selectedShapes = shapes;
+    selectedPoint = point;
+    for (const row of layerList.children) row.toggleAttribute('data-selected', row.dataset.layer === layer);
+    if (!drawing.hidden) paintView();
+}
+
+async function pick(point, extend) {
+    if (!selected || drawingRevision === null) return;
+    const generation = ++pickGeneration;
+    const revision = drawingRevision;
+    const params = new URLSearchParams({ session: selected, x: point[0], y: point[1] });
+    try {
+        const response = await fetch('/api/viewer-pick?' + params);
+        const data = await response.json();
+        if (generation !== pickGeneration || revision !== drawingRevision || !data.ok) return;
+        const hit = data.result.find(hit => previewVisibility.get(hit.layer) !== false);
+        if (!hit) {
+            if (!extend) selectShapes(null, [], null);
+            return;
+        }
+        const shapes = new Set(extend ? selectedShapes : []);
+        if (shapes.has(hit.id)) shapes.delete(hit.id);
+        else shapes.add(hit.id);
+        selectShapes(hit.layer, [...shapes], shapes.size ? point : null);
+    } catch {
+        // A failed pick should leave the current view available.
+    }
+}
+
+const captures = viewerCaptures({
+    tool: 'atk-vector',
+    capture() {
+        if (!selected || drawingRevision === null || drawing.hidden) return null;
+        const region = {
+            min: [Math.max(0, -x / scale), Math.max(0, -y / scale)],
+            max: [Math.min(drawing.naturalWidth, (viewport.clientWidth - x) / scale),
+                  Math.min(drawing.naturalHeight, (viewport.clientHeight - y) / scale)],
+            space: 'artboard',
+        };
+        return {
+            session: selected, revision: drawingRevision, mode: 'artboard',
+            artboard: [drawing.naturalWidth, drawing.naturalHeight],
+            selected_layer: selectedLayer, selected_shapes: selectedShapes,
+            selected_point: selectedPoint,
+            region: region.min.every((value, axis) => value <= region.max[axis]) ? region : null,
+            view: { x, y, scale, fitted, layersOpen: !layerPanel.hidden, visibility: Object.fromEntries(previewVisibility) },
+        };
+    },
+    restore(capture) {
+        const { context } = capture;
+        if (context.session !== selected) {
+            const url = new URL(location.href);
+            url.searchParams.set('session', context.session);
+            url.searchParams.set('view_snapshot', capture.id);
+            location.assign(url);
+            return;
+        }
+        const view = context.view;
+        if (view && [view.x, view.y, view.scale].every(Number.isFinite) && view.scale > 0) {
+            ({ x, y, scale, fitted } = view);
+            layerPanel.hidden = !view.layersOpen;
+            layerButton.setAttribute('aria-expanded', String(!layerPanel.hidden));
+            previewVisibility.clear();
+            if (!capture.stale) {
+                for (const [id, visible] of Object.entries(view.visibility ?? {})) {
+                    if (typeof visible === 'boolean') previewVisibility.set(id, visible);
+                }
+            }
+            layerSignature = '';
+            if (fitted) fitView();
+            else paintView();
+            requestRefresh();
+        }
+        if (capture.stale) selectShapes(null, [], null);
+        else selectShapes(context.selected_layer, context.selected_shapes ?? [], context.selected_point ?? null);
+    },
+});
 
 function requestRefresh() {
     refreshPending = true;
