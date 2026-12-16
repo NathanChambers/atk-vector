@@ -92,6 +92,42 @@ To cast a shadow from one shape onto another, duplicate the first shape, offset 
 
 For mesh profiles, query `{"command":"contours","id":"emblem","tolerance":0.05}` with a shape or group ID. Each entry identifies its shape and optional symbol part, with ordered point pairs in artboard units (X right, Y down). Transforms are applied. Closed subpaths within each primitive resolve to nonzero-fill boundaries, with `hole:true` on inner boundaries. Open subpaths retain their direction. Geometry excludes paint, stroke width, clips, and layer effects. Curve tolerance defaults to 0.05 artboard units; closed boundaries use the geometry engine's four-decimal precision. To extrude a simple closed outer contour in atk-mesh, scale its points into mesh units, flip Y for a Y-up plane, and pass them to `extrude_polygon`.
 
+### Registered orthographic profiles
+
+Use `registered_contours` through CLI or MCP when multiple orthographic views share one artboard. Keep the registration request beside your drawing. Give each view an artboard origin at model zero, the signed model axes that point right and down on the sheet, and its scale in millimetres per artboard unit. The `profiles` keys identify corresponding features across views. Their values select existing shape or group IDs. Use different keys for outlines that represent different extents.
+
+For each matching feature pair, `checks` compares lower and upper bounds on each shared axis. `delta_mm` gives the signed change from the first view to the second. Differences above `tolerance_mm` return `consistent:false` in a successful query. No comparisons return `consistent:null`. Single-view features have no check. Check the named pairs you expect. These tests can detect shifted axle centres and mismatched spans, but cannot recover hidden depth, verify a perspective drawing, or establish surface fit. The optional curve flattening tolerance `curve_mm` defaults to 0.25 mm. Allow for flattening and the four-decimal artboard precision in comparisons.
+
+Each profile has `points` inside its individual contours and a combined `bounds` pair of min/max ranges, all in **metres** in the stated `uv` order. For the missing axis X, Y or Z, the corresponding pairs are YZ, ZX or XY. This matches the native atk-mesh `extrude_polygon` convention. Keep holes and open lines separate. For this single closed hatch outline, an illustrative 40 mm clearance solid starts at Y zero. To try it, send this to your own blank Mesh editor on port 7879.
+
+```powershell
+@{
+    command = 'extrude_polygon'
+    name = 'Hatch clearance'
+    points = $opening.contours[0].points
+    axis = $opening.axis
+    depth = 0.04
+} | ConvertTo-Json -Depth 8 -Compress | ../atk-mesh/target/release/atk-mesh-cli.exe --port 7879
+```
+
+The wheel shares X, Y and Z extents and the deck shares X. The hatch alone spans X 2.675–3.675 m and Z 1.65–3.65 m. Choose extrusion depth and starting plane independently from a measured third dimension or a documented assumption.
+
+### Save design intent and check landmarks
+
+`set_registration` saves one complete registration in the current editable session. Use it on a working version of a drawing. It upgrades that document to version 5. Keep the read-only `registered_contours` query with explicit views for earlier documents that must stay unchanged. Old files still open. Use the updated tool for documents with a saved registration.
+
+Each `features` key matches a profile name. A feature stores a construction `role` and an optional opaque `material` ID for the consumer to resolve. A landmark references a shape or group in each of at least two views that jointly span XYZ. The tool measures its transformed contour bounds centre, so draw a small independent marker for an off-centre pivot or bolt and transform it with the part. Paint and clipping do not affect these datums.
+
+Every `registered_contours` call without views remeasures the current drawing. Inspect `consistent`, `checks` and `constraints` before using a profile. A valid recipe with inconsistent measurements can still be saved for repair. The spread of all observations on each axis and each observation's deviation from the optional XYZ `target_mm` must stay within `tolerance_mm`. The reported `landmarks_m` are axis-wise means. Distances use those means in 3D. For example, shifting just the second side wheel two artboard units right gives a 10 mm disagreement on X. The two wheelbase measurements change by +5 and −5 mm. To repair a deleted source, restore its ID or read the saved metadata with `query_registration` and pass the revised object as `registration` to `set_registration`. Use `clear_registration` to remove registration metadata while retaining the artwork and v5 file format.
+
+Add a pinhole camera to generate pixel guides for a perspective drawing. For example, the following projects onto a 1280 × 720 sheet with its origin at top left.
+
+```json
+{"command":"registered_contours","camera":{"eye_m":[-5,8,5],"target_m":[4,0,1.5],"up":[0,0,1],"focal_px":900,"principal_px":[640,360]}}
+```
+
+Use the named `guide.points_px` pairs as reference points for a construction layer. The camera is right-handed with square pixels. Points on or behind the eye plane return null. Coordinates outside the canvas remain unclipped. Projection does not evaluate visibility, generate hidden faces or create artwork.
+
 ## Shared symbols
 
 Use `define_symbol` to create or replace an ordered list of primitive shapes in local coordinates. Each part has an ID local to its symbol. Place the symbol using a shape of type `instance` with a `symbol` reference. Instances support transforms, groups, clipping, duplication, bounds and hit testing. Paint belongs to the definition. A shared edit affects every placement, including placements on locked layers. Remove all placements before using `remove_symbol`.

@@ -1,3 +1,5 @@
+#[path = "../web/explorer.rs"]
+mod explorer;
 mod build_identity;
 use serde_json::json;
 use std::{
@@ -183,6 +185,8 @@ fn serve(
     }
 
     let (status, mime, body) = match (method, path) {
+        (Some("GET"), "/explorer.js") => ("200 OK", "text/javascript", include_str!("../web/explorer.js").to_owned()),
+        (Some("GET"), "/api/explorer") => ("200 OK", "application/json", explorer::snapshot(project, "vector")),
         (Some("GET"), "/") => (
             "200 OK",
             "text/html",
@@ -222,7 +226,8 @@ fn serve(
                 Ok(dir) => match Document::load(&dir) {
                     Ok(doc) if path == "/api/view" => {
                         let layers: Vec<_> = doc.layers.iter().enumerate().rev().map(|(index, layer)| json!({
-                            "id":layer.id,"index":index,"name":layer.name,"visible":layer.visible,"locked":layer.locked
+                            "id":layer.id,"index":index,"name":layer.name,"visible":layer.visible,"locked":layer.locked,
+                            "shapes":layer.shapes.iter().map(|shape| &shape.id).collect::<Vec<_>>()
                         })).collect();
                         (
                             "200 OK",

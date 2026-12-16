@@ -277,3 +277,138 @@ fn saved_edits_advance_the_document_revision() {
     assert_eq!(request(&root, json!({"command":"inspect"}), true)["revision"], 2);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn registered_profiles_compare_shared_extents_and_keep_the_document_intact() {
+    let root = std::env::temp_dir().join(format!("atk-registration-{}", std::process::id()));
+    let sheet = json!([
+        {"command":"put","shape":{"id":"top","type":"path","d":"M10 20h10v20h-10z M12 24v4h2v-4z"}},
+        {"command":"put","shape":{"id":"side","type":"path","d":"M10 50h10v-5h-10z"}},
+        {"command":"put","shape":{"id":"front","type":"path","d":"M50 40L40 30"}}
+    ]);
+    request(&root, sheet, true);
+    let initial = request(&root, json!({"command":"inspect"}), true);
+    let mut query = json!({"command":"registered_contours","tolerance_mm":0.25,"views":[
+        {"name":"top","origin":[10,20],"axes":["X","Y"],"mm_per_unit":5,"profiles":{"plate":"top"}},
+        {"name":"side","origin":[10,50],"axes":["X","-Z"],"mm_per_unit":5,"profiles":{"plate":"side"}},
+        {"name":"front","origin":[50,40],"axes":["-Y","-Z"],"mm_per_unit":2.5,"profiles":{"mark":"front"}}
+    ]});
+    let data = request(&root, query.clone(), true);
+    assert_eq!(data["consistent"], true);
+    assert_eq!(data["checks"].as_array().unwrap().len(), 1);
+    let profiles = &data["profiles"];
+    let rings = profiles[0]["contours"].as_array().unwrap();
+    assert_eq!(rings.iter().filter(|p| p["hole"] == true).count(), 1);
+    assert_eq!(profiles[1]["axis"], "Y");
+    assert_eq!(profiles[1]["uv"], json!(["Z","X"]));
+    assert_eq!(profiles[1]["bounds"], json!([[0.0,0.025],[0.0,0.05]]));
+    assert_eq!(profiles[2]["contours"][0]["closed"], false);
+    assert_eq!(profiles[2]["contours"][0]["points"], json!([[0.0,0.0],[0.025,0.025]]));
+
+    query["views"][1]["origin"][0] = json!(11);
+    let shifted = request(&root, query.clone(), true);
+    assert_eq!(shifted["consistent"], false);
+    assert_eq!(shifted["checks"][0]["axis"], "X");
+    assert_eq!(shifted["checks"][0]["delta_mm"][0], -5.0);
+    query["views"][1]["profiles"] = json!({"other":"side"});
+    assert_eq!(request(&root, query.clone(), true)["consistent"], Value::Null);
+
+    for (field, value) in [
+        ("axes", json!(["Y","-Y"])),
+        ("axes", json!(["A","Z"])),
+        ("origin", json!([42])),
+        ("name", json!("front")),
+        ("profiles", json!({})),
+        ("mm_per_unit", json!(0.0)),
+    ] {
+        let mut invalid = query.clone();
+        invalid["views"][0][field] = value;
+        request(&root, invalid, false);
+    }
+    assert_eq!(initial, request(&root, json!({"command":"inspect"}), true));
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn mcp_request(root: &Path, name: &str, arguments: Value) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atk-vector-cli"))
+        .arg("--project")
+        .arg(root)
+        .arg("--mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let packet = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":name,"arguments":arguments}});
+    writeln!(child.stdin.take().unwrap(), "{packet}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    let reply: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn saved_registration_checks_interior_datums_after_edit_and_reopen() {
+    let root = std::env::temp_dir().join(format!("atk-landmarks-{}", std::process::id()));
+    let sheet = json!([
+        {"command":"put","shape":{"id":"top","type":"path","d":"M0 0h100v60h-100z"}},
+        {"command":"put","shape":{"id":"side","type":"path","d":"M0 200h100v-60h-100z"}},
+        {"command":"put","shape":{"id":"a-top","type":"path","d":"M19 30h2"}},
+        {"command":"put","shape":{"id":"b-top","type":"path","d":"M49 30h2"}},
+        {"command":"put","shape":{"id":"a-side","type":"path","d":"M19 160h2"}},
+        {"command":"put","shape":{"id":"b-side","type":"path","d":"M49 160h2"}}
+    ]);
+    request(&root, sheet, true);
+    let registration = json!({
+        "views":[
+            {"name":"top","axes":["X","Y"],"origin":[0,0],"mm_per_unit":1,"profiles":{"panel":"top"}},
+            {"name":"side","axes":["X","-Z"],"origin":[0,200],"mm_per_unit":1,"profiles":{"panel":"side"}}
+        ],
+        "features":{"panel":{"role":"housing","material":"amber"}},
+        "tolerance_mm":0.1,
+        "landmarks":{
+            "a":{"marks":{"top":"a-top","side":"a-side"},"target_mm":[20,30,40]},
+            "b":{"marks":{"top":"b-top","side":"b-side"}}
+        },
+        "distances":[{"from":"a","to":"b","length_mm":30}]
+    });
+    let set = json!({"registration":registration});
+    assert_eq!(mcp_request(&root, "set_registration", set)["consistent"], true);
+    let recipe = json!({"command":"query_registration"});
+    let saved = request(&root, recipe.clone(), true);
+    assert_eq!(saved["features"], registration["features"]);
+    let camera = json!({"eye_m":[0.02,0.03,1.04],"target_m":[0.02,0.03,0.04],"up":[0,1,0],
+        "principal_px":[400,300],"focal_px":1000});
+    let query = json!({"command":"registered_contours","camera":camera});
+    let result = request(&root, query.clone(), true);
+    let via_mcp = mcp_request(&root, "registered_contours", json!({"camera":camera}));
+    assert_eq!(result, via_mcp);
+    assert_eq!(result["landmarks_m"]["a"], json!([0.02,0.03,0.04]));
+    assert_eq!(result["guide"]["points_px"]["b"], json!([430.0,300.0]));
+    assert_eq!(result["features"], registration["features"]);
+    assert_eq!(result["consistent"], true);
+    let mut invalid = query.clone();
+    invalid["camera"]["up"] = json!([0,0,1]);
+    request(&root, invalid, false);
+    let mut wrong = json!({"command":"set_registration","registration":registration});
+    wrong["registration"]["landmarks"]["a"]["marks"]["side"] = json!("missing");
+    request(&root, wrong, false);
+    assert_eq!(request(&root, recipe.clone(), true), saved);
+
+    request(&root, json!({"command":"transform","id":"a-side","translate":[2,0]}), true);
+    let moved = mcp_request(&root, "registered_contours", json!({}));
+    assert_eq!(moved["checks"][0]["pass"], true);
+    assert_eq!(moved["constraints"][0]["spread_mm"], 2.0);
+    assert_eq!(moved["constraints"][0]["pass"], false);
+    assert_eq!(moved["constraints"][6]["pass"], false);
+    assert_eq!(moved["consistent"], false);
+
+    request(&root, json!({"command":"remove","id":"a-side"}), true);
+    request(&root, query, false);
+    assert_eq!(request(&root, recipe.clone(), true), saved);
+    request(&root, json!({"command":"clear_registration"}), true);
+    assert_eq!(request(&root, recipe, true), Value::Null);
+    fs::remove_dir_all(root).unwrap();
+}

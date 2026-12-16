@@ -15,7 +15,8 @@ use std::{
     process::ExitCode,
 };
 use atk_vector::{
-    BooleanOp, Document, Layer, LayerChanges, Paint, Result, Shape, Transform, session_dir,
+    BooleanOp, Document, Layer, LayerChanges, Paint, RegisteredView, Result, Shape, Transform, session_dir,
+    GuideCamera, Registration,
 };
 
 macro_rules! define_commands {
@@ -59,6 +60,26 @@ fn command_name(variant: &str) -> String {
     name
 }
 
+fn views_schema() -> Value {
+    json!({
+        "type":"array","minItems":1,"maxItems":32,
+        "items":{"type":"object","additionalProperties":false,
+            "required":["name","origin","axes","mm_per_unit","profiles"],
+            "properties":{
+                "name":{"type":"string"},
+                "origin":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"}},
+                "axes":{"type":"array","minItems":2,"maxItems":2,
+                    "items":{"enum":["X","Y","Z","-X","-Y","-Z"]}},
+                "mm_per_unit":{"type":"number","exclusiveMinimum":0},
+                "profiles":{"type":"object","additionalProperties":{"type":"string"}}
+            }}
+    })
+}
+
+fn coordinates(count: usize) -> Value {
+    json!({"type":"array","minItems":count,"maxItems":count,"items":{"type":"number"}})
+}
+
 fn describe_field(
     properties: &mut serde_json::Map<String, Value>,
     required: &mut Vec<&'static str>,
@@ -71,6 +92,26 @@ fn describe_field(
         "u32" | "usize" => json!({"type":"integer","minimum":0}),
         "f64" => json!({"type":"number"}),
         "Shape" => json!({"type":"object"}),
+        "Vec<RegisteredView>" => views_schema(),
+        "Registration" => json!({
+            "type":"object","required":["views","tolerance_mm"],"additionalProperties":false,
+            "properties":{
+                "views":views_schema(),"tolerance_mm":{"type":"number","minimum":0},
+                "curve_mm":{"type":"number","exclusiveMinimum":0},
+                "features":{"type":"object","additionalProperties":{"type":"object","required":["role"],
+                    "properties":{"role":{"type":"string"},"material":{"type":"string"}}}},
+                "landmarks":{"type":"object","additionalProperties":{"type":"object","required":["marks"],
+                    "properties":{"marks":{"type":"object","additionalProperties":{"type":"string"}},
+                    "target_mm":coordinates(3)}}},
+                "distances":{"type":"array","items":{"type":"object","required":["from","to","length_mm"],
+                    "properties":{"from":{"type":"string"},"to":{"type":"string"},"length_mm":{"type":"number","minimum":0}}}}
+            }
+        }),
+        "GuideCamera" => json!({
+            "type":"object","required":["eye_m","target_m","up","focal_px","principal_px"],
+            "properties":{"eye_m":coordinates(3),"target_m":coordinates(3),"up":coordinates(3),
+                "focal_px":{"type":"number","exclusiveMinimum":0},"principal_px":coordinates(2)}
+        }),
         "Vec<Shape>" => json!({"type":"array","items":{"type":"object"}}),
         "Vec<String>" => json!({"type":"array","items":{"type":"string"}}),
         "Paint" => json!({"description":"Hex color string or paint object."}),
@@ -181,6 +222,17 @@ define_commands! {
         id: String,
         tolerance: Option<f64>,
     },
+    SetRegistration {
+        registration: Registration,
+    },
+    ClearRegistration,
+    QueryRegistration,
+    RegisteredContours {
+        views: Option<Vec<RegisteredView>>,
+        tolerance_mm: Option<f64>,
+        curve_mm: Option<f64>,
+        camera: Option<GuideCamera>,
+    },
     HitTest {
         x: f64,
         y: f64,
@@ -204,7 +256,45 @@ define_commands! {
     },
 }
 
+mod discovery;
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--interfaces")) {
+        if let Err(error) = discovery::interfaces() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    if std::env::args_os().skip(1).eq([std::ffi::OsStr::new("--discover")]) {
+        if let Err(error) = discovery::discover() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    if std::env::args_os().skip(1).eq([std::ffi::OsStr::new("--manifest")]) {
+        let manifest = serde_json::json!({
+            "editor": {"schema":1,"scope":"session","actions":["status","renew","pin","unpin","close_when_idle"],"transport":"editor_lease"},
+            "interfaces": {"schema":1,"args":["--interfaces","SESSION"],"root":"cwd"},
+            "exchange": {
+                "schema": 1,
+                "inputs": [],
+                "outputs": [{"format":"image/png","command":"export_png","usage":"Use --output artwork.png"},
+                    {"format":"atk/registered-contours-v1","command":"registered_contours","usage":"Supply calibrated views or a saved registration. Select a closed profile in metres."}]
+            },
+            "discovery": {"schema":1,"args":["--discover"],"root":"cwd"},
+            "schema": 1,
+            "id": "vector",
+            "version": env!("CARGO_PKG_VERSION"),
+            "capabilities": ["drawing.create", "drawing.export", "geometry.contours"],
+            "produces": ["image/png", "image/svg", "atk/contours"],
+            "consumes": ["application/json"],
+            "usage": "atk-vector-cli --session sky --file recipes/art.json. Export separately with --session sky --command '{\"command\":\"export_png\"}' --output assets/sky.png."
+        });
+        println!("{manifest}");
+        return ExitCode::SUCCESS;
+    }
+
     let mut arguments = env::args_os().skip(1);
     let flag = arguments.next();
     let version = flag.is_some_and(|flag| flag == "--version" || flag == "-V") && arguments.next().is_none();
@@ -443,6 +533,8 @@ fn execute_request(project: &Path, session: &str, request: Value, output: Option
                 | Command::ViewerSnapshot { .. }
                 | Command::Bounds { .. }
                 | Command::Contours { .. }
+                | Command::RegisteredContours { .. }
+                | Command::QueryRegistration
                 | Command::HitTest { .. }
                 | Command::ExportSvg
                 | Command::ExportPng
@@ -468,6 +560,21 @@ fn execute_request(project: &Path, session: &str, request: Value, output: Option
             Command::ViewerContext { id } => atk_vector::viewer_context::get(project, id.as_deref(), false, |id| atk_vector::viewer_context::model_revision(project, id))?,
             Command::ViewerSnapshot { id } => atk_vector::viewer_context::get(project, Some(&id), true, |id| atk_vector::viewer_context::model_revision(project, id))?,
 
+            Command::Help { topic: Some(topic) } if topic == "set_registration" => json!({
+                "example":{"command":"set_registration","registration":{"tolerance_mm":1,"views":[
+                    {"name":"side","origin":[0,100],"axes":["X","-Z"],"mm_per_unit":5,"profiles":{"wheel":"side-wheel"}},
+                    {"name":"top","origin":[0,200],"axes":["X","Y"],"mm_per_unit":5,"profiles":{"wheel":"top-wheel"}}
+                ],"features":{"wheel":{"role":"running gear","material":"rubber"}},
+                "landmarks":{"axle":{"marks":{"side":"side-hub","top":"top-hub"}}}}},
+                "result":"Save the complete registration as document v5. Re-evaluate live geometry with registered_contours without views. query_registration reads the recipe even when shapes go missing. clear_registration removes metadata."
+            }),
+            Command::Help { topic: Some(topic) } if topic == "registered_contours" => json!({
+                "example":{"command":"registered_contours","tolerance_mm":1,"views":[
+                    {"name":"side","origin":[0,100],"axes":["X","-Z"],"mm_per_unit":5,"profiles":{"wheel":"side-wheel"}},
+                    {"name":"top","origin":[0,200],"axes":["X","Y"],"mm_per_unit":5,"profiles":{"wheel":"top-wheel"}}
+                ]},
+                "result":"Metre profiles ordered for atk-mesh extrude_polygon. Supply the missing plane position and depth. Axes describe artboard right and down. Shared feature names compare min/max bounds on common axes. consistent is null when nothing overlaps. curve_mm defaults to 0.25."
+            }),
             Command::Help { topic: Some(topic) } if topic == "contours" => json!({
                 "example":{"command":"contours","id":"emblem","tolerance":0.05},
                 "result":"Transformed geometry by shape and symbol part in artboard units (X right, Y down). Open lines and nonzero-fill closed boundaries are separate. Paint and clips are excluded.",
@@ -543,6 +650,30 @@ fn execute_request(project: &Path, session: &str, request: Value, output: Option
                 json!({"id":id})
             }
             Command::Bounds { id } => doc.bounds(&id)?,
+            Command::SetRegistration { registration } => {
+                let report = registration.evaluate(&doc, None)?;
+                doc.registration = Some(registration);
+                doc.version = 5;
+                json!({"consistent":report["consistent"],"checks":report["checks"],"constraints":report["constraints"]})
+            }
+            Command::ClearRegistration => {
+                json!({"removed":doc.registration.take().is_some()})
+            }
+            Command::QueryRegistration => serde_json::to_value(&doc.registration)?,
+            Command::RegisteredContours { views: Some(views), tolerance_mm, curve_mm, camera } => {
+                if camera.is_some() {
+                    return Err("Guide cameras require a saved registration. Omit views.".into());
+                }
+                let tolerance = tolerance_mm.ok_or("Supply tolerance_mm for explicit views")?;
+                doc.registered_contours(&views, tolerance, curve_mm.unwrap_or(0.25))?
+            }
+            Command::RegisteredContours { views: None, tolerance_mm, curve_mm, camera } => {
+                if tolerance_mm.is_some() || curve_mm.is_some() {
+                    return Err("Set tolerances on the registration or supply explicit views".into());
+                }
+                let registration = doc.registration.as_ref().ok_or("No registration saved")?;
+                registration.evaluate(&doc, camera)?
+            }
             Command::Contours { id, tolerance } => doc.contours(&id, tolerance)?,
             Command::HitTest { x, y } => doc.hit_test(x, y)?,
             Command::Inspect => serde_json::to_value(&doc)?,

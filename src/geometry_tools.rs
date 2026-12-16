@@ -7,6 +7,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt::Write;
 
+#[derive(serde::Serialize)]
+pub(crate) struct ContourPath {
+    shape: String,
+    part: Option<String>,
+    closed: bool,
+    hole: bool,
+    pub points: Vec<[f64; 2]>,
+}
+
 const PRECISION: i32 = 4;
 const TOLERANCE: f64 = 0.05;
 const FILL: FillRule = FillRule::NonZero;
@@ -187,6 +196,13 @@ impl Document {
     }
     pub fn contours(&self, id: &str, tolerance: Option<f64>) -> Result<Value> {
         let tolerance = tolerance.unwrap_or(TOLERANCE);
+        let result = self.contour_paths(id, tolerance)?;
+        Ok(
+            json!({"space":"artboard","x_axis":"right","y_axis":"down","tolerance":tolerance,"contours":result}),
+        )
+    }
+
+    pub(crate) fn contour_paths(&self, id: &str, tolerance: f64) -> Result<Vec<ContourPath>> {
         if !tolerance.is_finite() || tolerance <= 0. {
             return Err("Contour tolerance must be finite and positive".into());
         }
@@ -218,13 +234,17 @@ impl Document {
                 for (closed, path) in closed.chain(lines.into_iter().map(|line| (false, line))) {
                     let hole = closed && clipper2_rust::area(&path) < 0.;
                     let points: Vec<_> = path.iter().map(|p| [p.x, p.y]).collect();
-                    result.push(json!({"shape":shape.id,"part":part_id,"closed":closed,"hole":hole,"points":points}));
+                    result.push(ContourPath {
+                        shape: shape.id.clone(),
+                        part: part_id.cloned(),
+                        closed,
+                        hole,
+                        points,
+                    });
                 }
             }
         }
-        Ok(
-            json!({"space":"artboard","x_axis":"right","y_axis":"down","tolerance":tolerance,"contours":result}),
-        )
+        Ok(result)
     }
 
     pub fn bounds(&self, id: &str) -> Result<Value> {

@@ -2,6 +2,8 @@ mod editing;
 mod geometry_tools;
 mod layer;
 mod outline;
+mod registration;
+pub use registration::{GuideCamera, RegisteredView, Registration};
 mod paint;
 pub use editing::{Matrix, Transform};
 pub use geometry_tools::BooleanOp;
@@ -39,12 +41,15 @@ pub struct Document {
     pub layers: Vec<Layer>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub symbols: BTreeMap<String, Vec<Shape>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<Registration>,
 }
 
 impl Default for Document {
     fn default() -> Self {
         Self {
             symbols: BTreeMap::new(),
+            registration: None,
             version: 2,
             revision: 0,
             width: 800,
@@ -137,7 +142,7 @@ impl Document {
                 stored["layers"] = serde_json::to_value([layer])?;
                 stored["version"] = 2.into();
             }
-            Some(2..=4) => {}
+            Some(2..=5) => {}
             _ => return Err("Unsupported document version".into()),
         }
         let doc: Self = serde_json::from_value(stored)?;

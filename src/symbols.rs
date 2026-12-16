@@ -32,7 +32,7 @@ impl Document {
     pub fn define_symbol(&mut self, id: String, parts: Vec<Shape>) -> Result<()> {
         validate_definition(&id, &parts)?;
         self.symbols.insert(id, parts);
-        self.version = 4;
+        self.version = self.version.max(4);
         Ok(())
     }
 

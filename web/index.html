@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>atk-vector</title>
+<script src="/explorer.js"></script>
 <link rel="stylesheet" href="/viewer-captures.css">
 <style>
 * { box-sizing: border-box }
@@ -288,7 +289,31 @@ function openWorkspaces() {
   drawWorkspaces();
 }
 
+let explorerLayers = [];
+window.ATKExplorer?.mount({
+  tool: 'vector',
+  assets: () => workspaces.map(id => ({id})),
+  current: () => selected,
+  version: () => drawingRevision,
+  open: item => chooseWorkspace(item.id),
+  structure: () => explorerLayers.map(layer => ({
+    id:layer.id, name:layer.name, children:layer.shapes.map(id => ({id, name:id, layer:layer.id}))
+  })),
+  select: item => {
+    const layer = item.layer || item.id;
+    selectShapes(layer, item.layer ? [item.id] : [], null);
+    layerPanel.hidden = false;
+    layerButton.setAttribute('aria-expanded', 'true');
+    [...layerList.children].find(row => row.dataset.layer === layer)?.scrollIntoView({block:'nearest'});
+  }
+});
+
 function chooseWorkspace(id) {
+  if (selected && drawingRevision !== null) {
+    try {
+      sessionStorage.setItem('vector-tab:'+selected, JSON.stringify({x,y,scale,fitted,selectedLayer,revision:drawingRevision,visibility:[...previewVisibility]}));
+    } catch {}
+  }
 
   const url = new URL(location.href);
   url.searchParams.set('session', id);
@@ -347,7 +372,7 @@ async function refresh() {
         }
         if (firstDiscovery) {
             firstDiscovery = false;
-            if (!selected && !new URLSearchParams(location.search).has('view_snapshots')) openWorkspaces();
+            if (!window.ATKExplorer && !selected && !new URLSearchParams(location.search).has('view_snapshots')) openWorkspaces();
         }
         if (!selected) {
             message.textContent = 'Choose a saved workspace.';
@@ -359,7 +384,17 @@ async function refresh() {
         if (generation !== refreshGeneration) return;
         revisionLabel.textContent = `rev ${revision}`;
         if (drawingRevision !== revision) selectShapes(null, [], null);
+        if (drawingRevision === null) {
+            try {
+                const view = JSON.parse(sessionStorage.getItem('vector-tab:'+selected));
+                if (view && view.revision === revision) {
+                    ({x,y,scale,fitted,selectedLayer} = view);
+                    for (const [id,visible] of view.visibility) previewVisibility.set(id,visible);
+                }
+            } catch {}
+        }
         drawingRevision = revision;
+        explorerLayers = layers;
         showLayers(layers);
         layerButton.hidden = false;
         const preview = previewSvg(svg, layers);
