@@ -7,9 +7,9 @@ When project intent or source paths are missing and Workspace is available, run 
 
 For existing art, use `inspect` to identify the relevant shapes. Query `bounds` for proportions or `contours` for geometry. Check the mark at its intended size.
 
-Use `atk-vector-cli --project DIR --session ID` when choosing or switching targets during a task. Use MCP tools already attached to the intended project and session when available. Follow an explicit user preference for either transport. If atk-vector cannot perform a required operation, explain the limitation and ask before switching to external authoring.
+With dynamic MCP, call `select_workspace` with the absolute project root and session. For a new session set `create:true` and follow with the native creation command. Use `schema` for discovery, `execute` with a native JSON command in `request`, and `preview` for inline images. To switch projects call `select_workspace` again. Follow an explicit user preference for either transport. If atk-vector cannot perform a required operation, explain the limitation and ask before switching to external authoring.
 
-When configuring a stdio MCP host, launch `atk-vector-cli --mcp --project DIR --session ID`. Use a separate process for each MCP target. For the CLI, pass a command or array via stdin or use `--file FILE` for a saved batch.
+For a fixed stdio MCP target, launch `atk-vector-cli --mcp --project DIR --session ID`. Use a separate process for each MCP target. For the CLI, pass a command or array via stdin or use `--file FILE` for a saved batch.
 
 1. For new art, establish the artboard size and target viewing scale. For existing art, read inspected layers in back-to-front order.
 2. Set artboard dimensions with `resize`. Use `put` with a complete shape to add or replace it by ID. Use `remove` with an ID to delete it. Group related edits with MCP `batch` or a CLI JSON array. Split batches when a later command depends on a returned result. Check the reply's `ok` field.
