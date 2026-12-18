@@ -1,5 +1,7 @@
 # atk-vector
 
+Read the [authoring workflow](docs/workflow.md) or request `{"command":"help","topic":"workflow"}` in the tool.
+
 Author vector drawings with a JSON CLI and review the saved artboard in a local browser viewer. Each project can hold multiple named drawing sessions.
 
 ## What you can do

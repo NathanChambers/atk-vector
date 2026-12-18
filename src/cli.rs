@@ -469,7 +469,11 @@ fn mcp_catalog() -> Vec<Value> {
                 schema["required"] = json!(["output_path"]);
             }
         }
-        mcp::tool(name, schema)
+        let mut tool = mcp::tool(name, schema);
+        if name == "help" {
+            tool["description"] = json!("Read topic workflow for authoring, command-api for schemas or registered_contours for measured geometry.");
+        }
+        tool
     }).collect();
     tools.push(mcp::batch_tool("batch"));
     tools.extend(editor_jobs::tools());
@@ -580,6 +584,9 @@ fn execute_request(project: &Path, session: &str, request: Value, output: Option
                 "result":"Transformed geometry by shape and symbol part in artboard units (X right, Y down). Open lines and nonzero-fill closed boundaries are separate. Paint and clips are excluded.",
                 "mesh":"For a simple closed outer ring, scale its points to model units, map the axes, and pass them to atk-mesh extrude_polygon."
             }),
+            Command::Help { topic: Some(topic) } if topic == "workflow" => {
+                json!({"topic":topic,"text":include_str!("../docs/workflow.md")})
+            }
             Command::Help { topic: Some(topic) } if topic == "command-api" => command_catalog(),
             Command::Help { .. } => json!(command_names()),
             Command::DefineSymbol { id, parts } => {
